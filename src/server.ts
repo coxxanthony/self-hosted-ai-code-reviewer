@@ -19,7 +19,7 @@ try {
   console.warn("Using default rules (config.json not found)");
 }
 
-const http = axios.create({ timeout: 60000 }); // 60s for local LLMs
+const http = axios.create({ timeout: 600000 }); // 60s for local LLMs
 
 async function withRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
   for (let i = 0; i < retries; i++) {
@@ -68,7 +68,9 @@ app.post("/webhook", async (req, res) => {
       const reviews: string[] = [];
 
       for (const [fileName, fileDiff] of Object.entries(fileMap)) {
-        console.log(`Analyzing ${fileName}...`);
+        console.log(
+          `[PR #${payload.pull_request.number}] Starting LLM analysis for ${fileName}... (This may take several minutes)`,
+        );
 
         const llmResp = await withRetry(() =>
           http.post<LLMResponse>(LLM_URL, {
@@ -104,6 +106,9 @@ app.post("/webhook", async (req, res) => {
 
         const result = llmResp.data.response.trim();
         if (result !== "NO_ISSUES") reviews.push(result);
+        console.log(
+          `[PR #${payload.pull_request.number}] Finished ${fileName}.`,
+        );
       }
 
       if (reviews.length === 0) return;
@@ -128,4 +133,4 @@ app.post("/webhook", async (req, res) => {
   })();
 });
 
-app.listen(8000, () => console.log("AI Reviewer Live on 8000"));
+app.listen(8000, () => console.log("AI Code Reviewer Live on 8000"));
