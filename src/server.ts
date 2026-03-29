@@ -8,129 +8,131 @@ app.use(express.json());
 
 const GITEA_TOKEN = process.env.GITEA_TOKEN;
 const LLM_URL = `${process.env.LLM_BASE_URL}/generate`;
-const AI_MODEL = process.env.AI_MODEL || "deepseek-coder";
-const GITEA_URL = process.env.GITEA_INTERNAL_URL || "http://localhost:3000";
+const CHUNK_SIZE = 50;
 
 let config: Record<string, any> = {};
 try {
   const configRaw = fs.readFileSync("./src/config.json", "utf-8");
   config = JSON.parse(configRaw);
+  console.log("Config loaded successfully");
 } catch (err) {
-  console.warn("Using default rules (config.json not found)");
+  console.warn("Could not load config.json, using empty config", err);
 }
 
-const http = axios.create({ timeout: 0 });
+// Helper: split diff into chunks
+function splitDiff(diff: string): string[] {
+  const lines = diff.split("\n");
+  const chunks: string[] = [];
 
-async function withRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
-  for (let i = 0; i < retries; i++) {
-    try {
-      return await fn();
-    } catch (err) {
-      if (i === retries - 1) throw err;
-      await new Promise((r) => setTimeout(r, 2000));
-    }
+  for (let i = 0; i < lines.length; i += CHUNK_SIZE) {
+    const numberedLines = lines.slice(i, i + CHUNK_SIZE).map((line, index) => {
+      return `Line ${i + index + 1}: ${line}`;
+    });
+
+    chunks.push(numberedLines.join("\n"));
   }
-  throw new Error("Retry failed");
+  return chunks;
 }
 
-function splitByFile(diff: string): Record<string, string> {
-  const fileMap: Record<string, string> = {};
-  const parts = diff.split(/^diff --git /m);
-
-  parts.forEach((part) => {
-    if (!part.trim()) return;
-    const lines = part.split("\n");
-    const fileName =
-      (lines[0]?.split(" ").pop() ?? "").replace("b/", "") || "unknown_file";
-    fileMap[fileName] = part;
-  });
-  return fileMap;
-}
-
+// Webhook endpoint
 app.post("/webhook", async (req, res) => {
   const payload: PRWebhook = req.body;
-  if (!payload?.pull_request) return res.sendStatus(400);
 
-  if (["closed", "merged"].includes(payload.pull_request.state))
-    return res.sendStatus(200);
+  if (
+    payload.pull_request.state === "closed" ||
+    payload.pull_request.state === "merged" ||
+    payload.pull_request.state === "deleted"
+  ) {
+    console.log(
+      `PR #${payload.pull_request.number} is closed or merged. Skipping review.`,
+    );
+    return res.status(200).send("PR is closed or merged, no action taken.");
+  }
+
+  const allowedActions = ["opened", "reopened", "synchronized"];
+  if (payload.action && !allowedActions.includes(payload.action)) {
+    console.log(`Action "${payload.action}" ignored.`);
+    return res.status(200).send("Action ignored.");
+  }
 
   res.sendStatus(200);
 
   (async () => {
     try {
+      console.log(
+        `Processing PR #${payload.pull_request.number} in background.`,
+      );
+
       const diffUrl = payload.pull_request.diff_url.replace(
         "localhost",
         "gitea",
       );
-      const diffResp = await withRetry(() => http.get<string>(diffUrl));
-
-      const fileMap = splitByFile(diffResp.data);
+      const diffResp = await axios.get<string>(diffUrl);
+      const diffChunks = splitDiff(diffResp.data);
       const reviews: string[] = [];
 
-      for (const [fileName, fileDiff] of Object.entries(fileMap)) {
-        console.log(
-          `[PR #${payload.pull_request.number}] Starting LLM analysis for ${fileName}... (This may take several minutes)`,
-        );
+      for (const chunk of diffChunks) {
+        const llmResp = await axios.post<LLMResponse>(LLM_URL, {
+          model: process.env.AI_MODEL,
+          prompt: `
+            Act as a Senior Software Engineer providing a CodeRabbit-style review.
+            Review the following Git Diff and provide a concise, technical analysis.
 
-        const llmResp = await withRetry(() =>
-          http.post<LLMResponse>(LLM_URL, {
-            model: AI_MODEL,
-            system: `
-              You are a Senior Software Engineer enforcing these Company Standards:
-              - No nested loops > 100 iterations.
-              - Max function length: ${config.general?.maxFunctionLength || 50} lines.
-              - Forbidden patterns: ${config.general?.forbiddenPatterns?.join(", ") || "none"}.
-              - Naming: Variables/Functions must be ${config.namingConventions?.variables || "camelCase"}.
-              - Style: Be ${config.codeReview?.commentStyle || "concise"}.
-            `,
-            prompt: `
-              [TASK]
-              Review the diff for ${fileName} against the standards above.
-              
-              [CRITICAL]
-              - If code follows standards and has no bugs → ONLY respond "NO_ISSUES".
-              - Focus on Security (SQLi, Secrets) and Performance.
-              
-              FORMAT:
-              - **Line [Num]**: [Title]
-              - **Issue**: [Explanation]
-              - **Suggestion**: \`\`\`[lang]\n[Code]\n\`\`\`
+            CRITICAL RULES:
+            1. Only report genuine ISSUES (bugs, security risks, or major clean-code violations).
+            2. If the code is correct and follows best practices, respond ONLY with "NO_ISSUES".
+            3. Do not provide polite introductions or "Overall, this looks good" summaries.
+            4. Focus on lines marked with [+] or [-].
 
-              DIFF:
-              ${fileDiff}
-            `,
-            stream: false,
-            options: { temperature: 0.1 },
-          }),
-        );
+            FORMAT FOR EACH FINDING:
+            - **Line [Line Number]**: [Short descriptive title]
+            - **Issue**: [Technical explanation of the problem]
+            - **Suggestion**: 
+            \`\`\`[language]
+            [Provide the corrected code block here]
+            \`\`\`
 
-        const result = llmResp.data.response.trim();
-        if (result !== "NO_ISSUES") reviews.push(result);
-        console.log(
-          `[PR #${payload.pull_request.number}] Finished ${fileName}.`,
-        );
+            DIFF TO ANALYZE:
+            ${chunk}
+        `,
+          stream: false,
+        });
+        reviews.push(llmResp.data.response);
       }
 
-      if (reviews.length === 0) return;
+      const aiContent = reviews.join("\n\n---\n\n").trim();
 
-      await withRetry(() =>
-        http.post(
-          `${GITEA_URL}/api/v1/repos/${payload.repository.full_name}/pulls/${payload.pull_request.number}/reviews`,
-          {
-            body: `${reviews.join("\n\n---\n\n")}`,
-            event: "COMMENT",
-            commit_id: payload.pull_request.head.sha,
+      if (!aiContent) {
+        console.log("LLM produced no review content. Skipping Gitea post.");
+        return;
+      }
+
+      await axios.post(
+        `http://gitea:3000/api/v1/repos/${payload.repository.full_name}/pulls/${payload.pull_request.number}/reviews`,
+        {
+          body: aiContent,
+          event: "COMMENT",
+          commit_id: payload.pull_request.head.sha,
+        },
+        {
+          headers: {
+            Authorization: `token ${GITEA_TOKEN}`, // Gitea uses 'token' prefix
+            "Content-Type": "application/json",
           },
-          { headers: { Authorization: `token ${GITEA_TOKEN}` } },
-        ),
+        },
       );
+
+      console.log("AI Review posted successfully.");
     } catch (err) {
-      console.error(
-        "Review failed:",
-        err instanceof Error ? err.message : String(err),
-      );
+      console.error("Background processing error:", err);
     }
   })();
 });
 
-app.listen(8000, () => console.log("AI Code Reviewer Live on 8000"));
+app.get("/", (_req, res) => {
+  res.status(200).send("AI Code Reviewer Backend is running!");
+});
+
+app.listen(8000, () =>
+  console.log("AI Code Reviewer Backend is running on port 8000"),
+);
