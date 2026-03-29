@@ -96,6 +96,16 @@ app.post("/webhook", async (req, res) => {
             ${chunk}
         `,
           stream: false,
+          options: {
+            max_tokens: process.env.MAX_TOKENS
+              ? parseInt(process.env.MAX_TOKENS)
+              : 0,
+            temperature: process.env.TEMPERATURE
+              ? parseFloat(process.env.TEMPERATURE)
+              : 1.0,
+            seed: process.env.SEED ? parseInt(process.env.SEED) : 0,
+            top_p: process.env.TOP_P ? parseFloat(process.env.TOP_P) : 0.0,
+          },
         });
         reviews.push(llmResp.data.response);
       }
