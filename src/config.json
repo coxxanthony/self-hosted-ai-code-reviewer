@@ -1,0 +1,32 @@
+{
+  "general": {
+    "maxFunctionLength": 50,
+    "maxFileLength": 500,
+    "forbiddenPatterns": ["console.log", "var "],
+    "requireDocumentation": true
+  },
+  "namingConventions": {
+    "variables": "camelCase",
+    "functions": "camelCase",
+    "classes": "PascalCase"
+  },
+  "security": {
+    "inputValidationRequired": true,
+    "avoidSQLInjection": true,
+    "avoidHardCodedSecrets": true
+  },
+  "performance": {
+    "noNestedLoopsOver100": true,
+    "preferMapFilterReduce": true
+  },
+  "bestPractices": {
+    "useStrictEquality": true,
+    "noMagicNumbers": true,
+    "commentComplexLogic": true
+  },
+  "codeReview": {
+    "commentStyle": "polite",
+    "severityLevels": ["info", "warning", "error"],
+    "suggestAlternatives": true
+  }
+}

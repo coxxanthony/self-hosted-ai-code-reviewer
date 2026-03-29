@@ -1,0 +1,15 @@
+services:
+  api-service:
+    build: .
+    container_name: ai-code-reviewer
+    ports:
+      - "8000:8000"
+    restart: always
+    env_file:
+      - .env
+    networks:
+      - ai-review-net
+
+networks:
+  ai-review-net:
+    external: true
