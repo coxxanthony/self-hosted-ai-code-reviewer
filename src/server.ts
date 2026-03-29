@@ -19,7 +19,7 @@ try {
   console.warn("Using default rules (config.json not found)");
 }
 
-const http = axios.create({ timeout: 600000 }); // 60s for local LLMs
+const http = axios.create({ timeout: 0 });
 
 async function withRetry<T>(fn: () => Promise<T>, retries = 2): Promise<T> {
   for (let i = 0; i < retries; i++) {
